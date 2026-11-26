@@ -530,6 +530,29 @@ fn cover_in(views: &BTreeMap<usize, (usize, usize, u64)>, at: usize, len: usize)
     if one { Cover::Run(first.0, first.1) } else { Cover::Scattered }
 }
 
+/// The title's views over `[at, at + len)` as text, runs of one section
+/// that follow one another joined (at most 40), for a log.
+pub(crate) fn describe_views(at: usize, len: usize) -> String {
+    let v = views();
+    let end = at + len.max(1);
+    let mut runs: Vec<(usize, usize, usize, u64)> = Vec::new();
+    for (&base, &(bytes, section, offset)) in v.views.range(..end) {
+        if base + bytes <= at {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((b, n, s, o)) if *b + *n == base && *s == section && *o + *n as u64 == offset => *n += bytes,
+            _ => runs.push((base, bytes, section, offset)),
+        }
+    }
+    let sections: std::collections::BTreeSet<usize> = runs.iter().map(|r| r.2).collect();
+    let mut text = format!("{} runs, {} sections:", runs.len(), sections.len());
+    for &(b, n, s, o) in runs.iter().take(40) {
+        text.push_str(&format!(" {b:#x}+{n:#x}:{s}@{o:#x}"));
+    }
+    text
+}
+
 /// [`Cover`] of `[at, at + len)` by the title's views as they are now.
 pub(crate) fn cover(at: usize, len: usize) -> Cover {
     cover_in(&views().views, at, len)

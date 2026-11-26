@@ -180,8 +180,28 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
-    if !at.is_null() && placeholder && constrained && flags & ADDRESS_32BIT != 0 {
+    // Grand Theft Auto VI's 185 MB heap is reserved with kind 0x42000 (no
+    // 64 KiB placeholder bits as `placeholder` reads them; RTX 4070 Ti run
+    // CZ_port1_trace, flags 0x7): any reservation without commit of 16 MB or
+    // more, asked for below 4 GiB, is noted too.
+    let reserved_only = kind & MEM_COMMIT == 0 && (placeholder || size >= 16 << 20);
+    if !at.is_null() && reserved_only && constrained && flags & ADDRESS_32BIT != 0 {
         LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).push((at as usize, size));
+    }
+    // Renderer port 1: the big reservations and allocations, to find the
+    // 32-bit graphics heap's.
+    if port_on() && size >= 16 << 20 {
+        tracing::info!(
+            size,
+            kind = format_args!("{kind:#x}"),
+            flags = format_args!("{flags:#x}"),
+            at = format_args!("{at:p}"),
+            asked_at = format_args!("{base:p}"),
+            placeholder,
+            constrained,
+            noted = !at.is_null() && reserved_only && constrained && flags & ADDRESS_32BIT != 0,
+            "renderer port 1: XMemVirtualAlloc of 16 MB or more"
+        );
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
@@ -648,6 +668,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
         return 0;
     };
+    if port_on() && size >= 16 << 20 {
+        tracing::info!(size, pages = n, flags = format_args!("{flags:#x}"), "renderer port 1: XMemAllocatePhysicalPages of 16 MB or more (one section)");
+    }
     // A pagefile-backed section of `size` bytes, its pages committed when
     // first mapped or written (`commit`): the title asks for 6.1
     // GiB at once, which a busy host often cannot commit (error 1450).
@@ -1198,6 +1221,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     if port_on()
         && let Some(pages) = &pages
     {
+        if n * PAGE >= 16 << 20 || (base < 1 << 32 && n >= 64) {
+            tracing::info!(at = format_args!("{base:#x}"), pages = n, "renderer port 1: XMemMapPhysicalPages of 4 MB or more");
+        }
         arrange(base, pages);
     }
     let mut costed = Costed::begin(Some(n));
@@ -1258,6 +1284,11 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     // Renderer port 1: as in `XMemMapPhysicalPages`, which the mapping side
     // by side below does not go through; by runs of consecutive addresses.
     if port_on() && !pages.is_null() && n > 0 {
+        if n >= 64 {
+            // SAFETY: the title passes `n` addresses.
+            let first = unsafe { *addresses } as usize;
+            tracing::info!(first = format_args!("{first:#x}"), pages = n, "renderer port 1: XMemMapPhysicalPagesScatter of 4 MB or more");
+        }
         let mut wanted: Vec<(usize, usize)> = (0..n)
             // SAFETY: the title passes `n` addresses and `n` pages.
             .map(|i| unsafe { (*addresses.add(i) as usize, *pages.add(i)) })
