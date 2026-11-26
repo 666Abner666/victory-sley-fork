@@ -469,6 +469,25 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const EXTERNAL: u64 = after(17);
+
+/// Work a host library records (`crate::external`), run on the list of ours
+/// where the title's call stands in the stream.
+pub(crate) type External = Box<dyn FnOnce(This) + Send>;
+
+/// Writes `work` down in the title list `this` if its calls are written
+/// down; else gives it back, to be run now.
+pub(crate) fn later(this: This, work: External) -> Option<External> {
+    if !on() || this.is_null() {
+        return Some(work);
+    }
+    let front = front(this);
+    if front.closed || front.recording.is_none() {
+        return Some(work);
+    }
+    front.put(EXTERNAL, &[Box::into_raw(Box::new(work)) as u64]);
+    None
+}
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -697,6 +716,14 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             // SAFETY: a list of ours.
             let uploads = unsafe { &(*list.cast::<List>()).uploads };
             held(uploads).push(block);
+            continue;
+        }
+        if op == EXTERNAL {
+            // SAFETY: made by `later`, named once.
+            let work = *unsafe { Box::from_raw(w[0] as *mut External) };
+            if !skip {
+                work(list);
+            }
             continue;
         }
         if skip && op != CLOSE && op != RESET {

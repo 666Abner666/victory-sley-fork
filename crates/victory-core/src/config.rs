@@ -24,6 +24,9 @@ pub struct Config {
     pub test_titles: Vec<PathBuf>,
     /// The config file that was read, if any.
     pub source: Option<PathBuf>,
+    /// The user's copy of AMD FidelityFX for PC (the folder with its
+    /// `amd_fidelityfx_upscaler_dx12.dll`): its upscaler serves the title's.
+    pub fidelityfx_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -41,6 +44,7 @@ struct FilePaths {
     data_dir: Option<PathBuf>,
     #[serde(default)]
     test_titles: Vec<PathBuf>,
+    fidelityfx_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -97,6 +101,7 @@ impl Config {
             data_dir,
             test_titles,
             source,
+            fidelityfx_dir: env_path("VICTORY_FIDELITYFX_DIR").or(file.fidelityfx_dir),
         })
     }
 
