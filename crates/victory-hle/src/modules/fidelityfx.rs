@@ -571,6 +571,11 @@ impl Job {
                 "FidelityFX: an upscaling's values"
             );
         }
+        // Experiment: motion vectors scaled (`VICTORY_FFX_MV_SCALE`, 0: none).
+        if let Some(k) = std::env::var("VICTORY_FFX_MV_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
+            dispatch.rest[2] = (f32::from_bits(dispatch.rest[2]) * k).to_bits();
+            dispatch.rest[3] = (f32::from_bits(dispatch.rest[3]) * k).to_bits();
+        }
         // Experiment: another pre-exposure (`VICTORY_FFX_PRE_EXPOSURE`).
         if let Some(e) = std::env::var("VICTORY_FFX_PRE_EXPOSURE").ok().and_then(|v| v.parse::<f32>().ok()) {
             dispatch.rest[11] = e.to_bits();
