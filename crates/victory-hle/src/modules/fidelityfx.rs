@@ -571,6 +571,14 @@ impl Job {
                 "FidelityFX: an upscaling's values"
             );
         }
+        // Sharpening (RCAS) at `VICTORY_FFX_SHARPNESS` (0 to 1): the title
+        // turns it off (its console FSR4 has no need of it), which leaves
+        // FSR 3's picture, upscaled 1.5 times, soft.
+        if let Some(k) = std::env::var("VICTORY_FFX_SHARPNESS").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+            let k = k.clamp(0.0, 1.0);
+            dispatch.rest[8] = u32::from(k > 0.0);
+            dispatch.rest[9] = k.to_bits();
+        }
         // Experiment: motion vectors scaled (`VICTORY_FFX_MV_SCALE`, 0: none).
         if let Some(k) = std::env::var("VICTORY_FFX_MV_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
             dispatch.rest[2] = (f32::from_bits(dispatch.rest[2]) * k).to_bits();
