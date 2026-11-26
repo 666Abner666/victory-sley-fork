@@ -1114,15 +1114,27 @@ fn arrange(base: usize, pages: &[usize]) {
         .copied()
         .find(|&(at, len)| at <= base && base + pages.len() * PAGE <= at + len)
     else {
+        let low = LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if base < 1 << 32 {
+            tracing::debug!(at = format_args!("{base:#x}"), pages = pages.len(), ?low, "renderer port 1: a 32-bit mapping in no reservation noted");
+        }
         return;
     };
     let mut table = page_table_mut();
     let Some(section) = pages.first().and_then(|p| table.pages.get(p)).map(|s| s.section.clone()) else {
+        tracing::info!(at = format_args!("{base:#x}"), "renderer port 1: its pages have no section");
         return;
     };
-    if section.pages * PAGE != bytes
-        || !pages.iter().all(|p| table.pages.get(p).is_some_and(|s| Arc::ptr_eq(&s.section, &section)))
-    {
+    let same = pages.iter().all(|p| table.pages.get(p).is_some_and(|s| Arc::ptr_eq(&s.section, &section)));
+    if section.pages * PAGE != bytes || !same {
+        tracing::info!(
+            at = format_args!("{base:#x}"),
+            pages = pages.len(),
+            section_bytes = section.pages * PAGE,
+            reservation_bytes = bytes,
+            same,
+            "renderer port 1: the reservation is not one section of its size; its pages keep their slices"
+        );
         return;
     }
     let fresh = |index: usize| section.committed[index / 64].load(Ordering::Acquire) >> (index % 64) & 1 == 0;
@@ -1243,6 +1255,26 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         return 0;
     }
     lift_thread();
+    // Renderer port 1: as in `XMemMapPhysicalPages`, which the mapping side
+    // by side below does not go through; by runs of consecutive addresses.
+    if port_on() && !pages.is_null() && n > 0 {
+        let mut wanted: Vec<(usize, usize)> = (0..n)
+            // SAFETY: the title passes `n` addresses and `n` pages.
+            .map(|i| unsafe { (*addresses.add(i) as usize, *pages.add(i)) })
+            .filter(|&(at, page)| page != 0 && at % PAGE == 0)
+            .collect();
+        wanted.sort_unstable_by_key(|w| w.0);
+        let mut i = 0;
+        while i < wanted.len() {
+            let mut j = i + 1;
+            while j < wanted.len() && wanted[j].0 == wanted[j - 1].0 + PAGE {
+                j += 1;
+            }
+            let run: Vec<usize> = wanted[i..j].iter().map(|w| w.1).collect();
+            arrange(wanted[i].0, &run);
+            i = j;
+        }
+    }
     if side_by_side() > 1 && n > 1 {
         // Read before any lock is taken, as in `XMemMapPhysicalPages`.
         let wanted: Vec<(usize, usize)> = (0..n)
