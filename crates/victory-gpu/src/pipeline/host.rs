@@ -573,9 +573,36 @@ impl HostPipeline {
                     });
                 }
             }
+            // Experiment: `VICTORY_LINEAR_SAMPLERS=<hash>,...` logs the
+            // immediate samplers of those shaders and makes their point
+            // filters linear.
+            // `<hash>` for all its samplers, `<hash>/<slot>` for one.
+            static LIST: std::sync::OnceLock<Vec<(String, Option<usize>)>> = std::sync::OnceLock::new();
+            let list = LIST.get_or_init(|| {
+                std::env::var("VICTORY_LINEAR_SAMPLERS")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty())
+                    .map(|h| match h.split_once('/') {
+                        Some((hash, slot)) => (hash.to_owned(), slot.parse().ok()),
+                        None => (h, None),
+                    })
+                    .collect()
+            });
+            let hash = shader.hash.to_string();
             for (n, s) in t.static_samplers.iter().enumerate() {
+                let mut filter = s.filter_for_host(aniso_point_mip_supported);
+                if list.iter().any(|(h, slot)| *h == hash && slot.is_none_or(|k| k == n)) {
+                    let was = filter;
+                    // Not anisotropic (0x54): min, mag and mip linear.
+                    if filter & 0x54 != 0x54 {
+                        filter |= 0x15;
+                    }
+                    tracing::info!(hash = %shader.hash, slot = n, was = format_args!("{was:#x}"), now = format_args!("{filter:#x}"), address = ?s.address, "an immediate sampler (VICTORY_LINEAR_SAMPLERS)");
+                }
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(s.filter_for_host(aniso_point_mip_supported) as i32),
+                    Filter: D3D12_FILTER(filter as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
