@@ -638,7 +638,11 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             out.push((shadow, ranges));
         }
     };
-    if !card_touched_list() {
+    // (The first asking by the list after one over all of them goes over all
+    // of them once more: a copy touched during that one may not be listed.)
+    static LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let list = card_touched_list();
+    if !(LISTED.swap(list, Ordering::AcqRel) && list) {
         let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
         carded.retain(|weak| {
             let Some(shadow) = weak.upgrade() else {
@@ -647,6 +651,11 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             take(shadow);
             true
         });
+        // (All of them were asked: none is left to ask by the list.)
+        // (Not at the turn to the list: a copy touched meanwhile stays on it.)
+        if !list {
+            CARD_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         return out;
     }
     // Only the copies noted as touched, in the order they were made (as the
@@ -680,8 +689,9 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
 /// 2,411 of 31,533 samples under `card_dirty`), for the few dozen that had
 /// changed.
 fn card_touched_list() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_TOUCHED_LIST").is_none_or(|v| v != "0"))
+    // (May change while the title runs, `VICTORY_AB`: the list is kept either
+    // way, and let go by the pass over all of them.)
+    crate::toggled!("VICTORY_CARD_TOUCHED_LIST")
 }
 
 /// The copies in the card's memory by their number, for [`card_dirty`].
@@ -4186,7 +4196,7 @@ impl Shadow {
             }
         }
         // (Under the lock: what takes the list sees it or finds it set.)
-        if !card.touched.swap(true, Ordering::AcqRel) && card_touched_list() {
+        if !card.touched.swap(true, Ordering::AcqRel) {
             CARD_TOUCHED.lock().unwrap_or_else(|e| e.into_inner()).push(self.id);
         }
     }
