@@ -4,7 +4,14 @@
 
 /// The system's processor sets of group 0: each one's id and its efficiency
 /// class (higher is faster).
+#[cfg(test)]
 fn cpu_sets() -> Vec<(u32, u8)> {
+    cpu_sets_cores().into_iter().map(|(id, class, _)| (id, class)).collect()
+}
+
+/// [`cpu_sets`], each with the index of its core (two sets of one core are
+/// its two hardware threads).
+fn cpu_sets_cores() -> Vec<(u32, u8, u8)> {
     use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut bytes = 0u32;
@@ -24,7 +31,7 @@ fn cpu_sets() -> Vec<(u32, u8)> {
         // SAFETY: the record's type is CpuSet (the only one there is).
         let set = unsafe { &info.Anonymous.CpuSet };
         if set.Group == 0 {
-            sets.push((set.Id, set.EfficiencyClass));
+            sets.push((set.Id, set.EfficiencyClass, set.CoreIndex));
         }
         at += info.Size as usize;
     }
@@ -74,11 +81,16 @@ fn ask(what: &str, from: u32) {
     if stage() < from {
         return;
     }
-    static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
-    let (fast, of) = FAST.get_or_init(|| {
-        let sets = cpu_sets();
-        (fast_of(&sets), sets.len())
+    static FAST: std::sync::OnceLock<(Vec<u32>, Vec<u32>, usize)> = std::sync::OnceLock::new();
+    let (all, own, of) = FAST.get_or_init(|| {
+        let cores = cpu_sets_cores();
+        let sets: Vec<(u32, u8)> = cores.iter().map(|c| (c.0, c.1)).collect();
+        let fast = fast_of(&sets);
+        let (others, own) = if submit_core() { own_core(&fast, &cores) } else { (fast.clone(), Vec::new()) };
+        (others, own, sets.len())
     });
+    // The submitting thread alone on one fast core ([`submit_core`]).
+    let fast = if what == "victory-submit" && !own.is_empty() { own } else { all };
     // All alike (or nothing known): nothing to ask for.
     if fast.is_empty() {
         return;
@@ -92,6 +104,38 @@ fn ask(what: &str, from: u32) {
     }
 }
 
+/// Whether the submitting thread has a fast core to itself
+/// (`VICTORY_SUBMIT_CORE=1`; off by default, not measured yet): it is kept on
+/// one hardware thread of the last fast core, and our other threads kept on
+/// the fast cores are kept off both of that core's.
+///
+/// A frame is as long as that thread's work (48 of 58 ms in a cutscene on an
+/// i7-13700KF, RTX 4070 Ti), and some twenty helpers of ours share the
+/// sixteen hardware threads of the eight fast cores with it: whenever one
+/// runs on the other hardware thread of its core, both run at about two
+/// thirds of the core's speed. (The title's threads are not asked for and
+/// may still land there.)
+fn submit_core() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SUBMIT_CORE").is_some_and(|v| v == "1"))
+}
+
+/// Of the `fast` sets: those of all cores but the last (for the others), and
+/// one set of the last core (for the thread that has it to itself). Nothing
+/// for that thread where there are fewer than three fast cores.
+fn own_core(fast: &[u32], cores: &[(u32, u8, u8)]) -> (Vec<u32>, Vec<u32>) {
+    let core_of = |id: u32| cores.iter().find(|c| c.0 == id).map(|c| c.2);
+    let mut indices: Vec<u8> = fast.iter().filter_map(|&id| core_of(id)).collect();
+    indices.sort_unstable();
+    indices.dedup();
+    let Some(&last) = indices.last().filter(|_| indices.len() >= 3) else {
+        return (fast.to_vec(), Vec::new());
+    };
+    let others = fast.iter().copied().filter(|&id| core_of(id) != Some(last)).collect();
+    let own = fast.iter().copied().filter(|&id| core_of(id) == Some(last)).take(1).collect();
+    (others, own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +146,11 @@ mod tests {
         assert!(fast_of(&[(256, 0), (257, 0)]).is_empty());
         assert!(fast_of(&[]).is_empty());
         assert!(!cpu_sets().is_empty());
+        // Four fast cores of two hardware threads and two slow ones: the last
+        // fast core is left to one thread.
+        let cores = [(1, 1, 0), (2, 1, 0), (3, 1, 2), (4, 1, 2), (5, 1, 4), (6, 1, 4), (7, 0, 6), (8, 0, 7)];
+        assert_eq!(own_core(&[1, 2, 3, 4, 5, 6], &cores), (vec![1, 2, 3, 4], vec![5]));
+        assert_eq!(own_core(&[1, 2, 3, 4], &cores), (vec![1, 2, 3, 4], vec![]));
         std::thread::spawn(|| keep_on_fast_cores("test")).join().unwrap();
     }
 }

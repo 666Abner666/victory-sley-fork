@@ -1497,7 +1497,16 @@ fn dynamic_slots(count: u32, null: u32) -> u32 {
             .unwrap_or(DYNAMIC << 2)
     });
     if null < PORTABLE_VIEWS {
-        return DYNAMIC;
+        // A host capped at 1,000,000 views (NVIDIA): the title's slots past
+        // the cap read null already, and 2^18 dynamic slots ran out after
+        // 11-21 minutes of play on an RTX 4070 Ti ("no free dynamic
+        // descriptor slots", draws dropped). `VICTORY_DYNAMIC_SLOTS` takes
+        // more of the heap from the title's slots, up to half of it (as
+        // trustno1-coder/VIctory-NVIDIA's `VICTORY_DYNAMIC_SLOTS=524288`).
+        return match std::env::var("VICTORY_DYNAMIC_SLOTS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+            Some(asked) => asked.clamp(DYNAMIC, null / 2),
+            None => DYNAMIC,
+        };
     }
     null.saturating_sub(count).min(most).max(DYNAMIC)
 }
