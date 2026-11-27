@@ -180,28 +180,14 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
-    // Grand Theft Auto VI's 185 MB heap is reserved with kind 0x42000 (no
-    // 64 KiB placeholder bits as `placeholder` reads them; RTX 4070 Ti run
-    // CZ_port1_trace, flags 0x7): any reservation without commit of 16 MB or
-    // more, asked for below 4 GiB, is noted too.
-    let reserved_only = kind & MEM_COMMIT == 0 && (placeholder || size >= 16 << 20);
-    if !at.is_null() && reserved_only && constrained && flags & ADDRESS_32BIT != 0 {
+    // The title may pass MEM_RESERVE_PLACEHOLDER directly, without the
+    // console's PAGES_64K bits. Track the actual reservation made above so
+    // arrange can give either form consecutive physical-page slices.
+    if !at.is_null() && kind & MEM_RESERVE_PLACEHOLDER != 0 && constrained && flags & ADDRESS_32BIT != 0 {
         LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).push((at as usize, size));
     }
-    // Renderer port 1: the big reservations and allocations, to find the
-    // 32-bit graphics heap's.
-    if port_on() && size >= 16 << 20 {
-        tracing::info!(
-            size,
-            kind = format_args!("{kind:#x}"),
-            flags = format_args!("{flags:#x}"),
-            at = format_args!("{at:p}"),
-            asked_at = format_args!("{base:p}"),
-            placeholder,
-            constrained,
-            noted = !at.is_null() && reserved_only && constrained && flags & ADDRESS_32BIT != 0,
-            "renderer port 1: XMemVirtualAlloc of 16 MB or more"
-        );
+    if !at.is_null() && placeholder {
+        victory_gpu::title_placeholder_reserved(at as usize, size);
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
@@ -1137,27 +1123,15 @@ fn arrange(base: usize, pages: &[usize]) {
         .copied()
         .find(|&(at, len)| at <= base && base + pages.len() * PAGE <= at + len)
     else {
-        let low = LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if base < 1 << 32 {
-            tracing::debug!(at = format_args!("{base:#x}"), pages = pages.len(), ?low, "renderer port 1: a 32-bit mapping in no reservation noted");
-        }
         return;
     };
     let mut table = page_table_mut();
     let Some(section) = pages.first().and_then(|p| table.pages.get(p)).map(|s| s.section.clone()) else {
-        tracing::info!(at = format_args!("{base:#x}"), "renderer port 1: its pages have no section");
         return;
     };
-    let same = pages.iter().all(|p| table.pages.get(p).is_some_and(|s| Arc::ptr_eq(&s.section, &section)));
-    if section.pages * PAGE != bytes || !same {
-        tracing::info!(
-            at = format_args!("{base:#x}"),
-            pages = pages.len(),
-            section_bytes = section.pages * PAGE,
-            reservation_bytes = bytes,
-            same,
-            "renderer port 1: the reservation is not one section of its size; its pages keep their slices"
-        );
+    if section.pages * PAGE != bytes
+        || !pages.iter().all(|p| table.pages.get(p).is_some_and(|s| Arc::ptr_eq(&s.section, &section)))
+    {
         return;
     }
     let fresh = |index: usize| section.committed[index / 64].load(Ordering::Acquire) >> (index % 64) & 1 == 0;
@@ -1221,9 +1195,6 @@ pub extern "system" fn XMemMapPhysicalPages(
     if port_on()
         && let Some(pages) = &pages
     {
-        if n * PAGE >= 16 << 20 || (base < 1 << 32 && n >= 64) {
-            tracing::info!(at = format_args!("{base:#x}"), pages = n, "renderer port 1: XMemMapPhysicalPages of 4 MB or more");
-        }
         arrange(base, pages);
     }
     let mut costed = Costed::begin(Some(n));
@@ -2184,6 +2155,24 @@ mod tests {
             assert!(report.contains("Windows paging file size"));
         }
         assert!(!fallback.contains("System commit:"));
+    }
+
+    #[test]
+    fn native_placeholder_heap_gets_its_slices_in_address_order() {
+        // Callers can request a host-compatible placeholder directly,
+        // without the console's PAGES_64K bits. Both forms reserve the
+        // same physical-page address space and must participate in arrange.
+        let base = XMemVirtualAlloc(std::ptr::null_mut(), 4 * PAGE,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, GRAPHICS | ADDRESS_32BIT, PAGE_NOACCESS);
+        assert!(!base.is_null() && (base as usize) < 1 << 32);
+        let pages = allocate(4);
+        arrange(base.wrapping_byte_add(2 * PAGE) as usize, &pages[..2]);
+        let indices: Vec<_> = pages.iter().map(|number| page_table().pages.get(number).unwrap().index).collect();
+        assert_eq!(XMemFreePhysicalPages(4, pages.as_ptr()), 1);
+        LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(at, _)| at != base as usize);
+        // SAFETY: release the placeholder reserved by this test.
+        unsafe { VirtualFree(base, 0, MEM_RELEASE); }
+        assert_eq!(indices, [2, 3, 0, 1]);
     }
 
     #[test]
