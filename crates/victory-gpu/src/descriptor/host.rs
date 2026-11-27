@@ -1759,6 +1759,45 @@ fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     unsafe { host.device.CreateSampler(&desc, at) };
 }
 
+/// The dynamic slots of the view heap last asked: free now, the fewest free
+/// since the last line, how many there are, and the fewest free since the
+/// start.
+static DYNAMIC_GAUGE: [std::sync::atomic::AtomicU32; 4] = [
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(u32::MAX),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(u32::MAX),
+];
+
+fn dynamic_gauge(free: u32, of: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    DYNAMIC_GAUGE[0].store(free, Relaxed);
+    DYNAMIC_GAUGE[1].fetch_min(free, Relaxed);
+    DYNAMIC_GAUGE[2].store(of, Relaxed);
+    DYNAMIC_GAUGE[3].fetch_min(free, Relaxed);
+}
+
+/// A line of the dynamic slots' use, with the frame lines: the pool ran out
+/// after 21 minutes of play on a host heap capped at 1,000,000 views (RTX
+/// 4070 Ti: "no free dynamic descriptor slots ... free=4305
+/// capacity=262144") while a frame asks for 6,000 to 20,000 tables, and
+/// nothing said whether it had been filling all along (slots not given
+/// back) or all at once.
+pub(crate) fn dynamic_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let of = DYNAMIC_GAUGE[2].load(Relaxed);
+    if of == 0 {
+        return;
+    }
+    let low = DYNAMIC_GAUGE[1].swap(u32::MAX, Relaxed);
+    let free = DYNAMIC_GAUGE[0].load(Relaxed);
+    tracing::info!(
+        "dynamic descriptor slots: {free} free of {of} now, {} at the fewest since the last line, {} at the fewest since the start",
+        low.min(free),
+        DYNAMIC_GAUGE[3].load(Relaxed).min(free)
+    );
+}
+
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
@@ -1825,6 +1864,7 @@ impl HostHeap {
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
         taken[first..first + n].fill(true);
         self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
+        dynamic_gauge(self.free.load(std::sync::atomic::Ordering::Relaxed), self.dynamic);
         *next = ((first + n) % end) as u32;
         Some(self.count + first as u32)
     }
@@ -2868,6 +2908,7 @@ impl HostHeap {
             self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             slots.fill(false);
+            dynamic_gauge(self.free.load(std::sync::atomic::Ordering::Relaxed), self.dynamic);
         }
     }
 
