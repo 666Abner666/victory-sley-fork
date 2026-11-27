@@ -1,157 +1,219 @@
 # victory-sley-fork
 
-A fork of [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox) (itself a continuation of
-codec-d/cool_fox, avatarmanz/VIctory-7900XTX, fxceless/victory-fork and
-[Marvisak/VIctory](https://github.com/Marvisak/VIctory)), tuned and tested on one PC: Windows 11,
-Intel i7-13700KF, 32 GB RAM, NVIDIA RTX 4070 Ti 12 GB, Series S profile.
+VIctory, a compatibility layer that runs an Xbox Series title natively on Windows from files the
+user supplies, tuned and measured on **one PC with an NVIDIA card**.
 
 **No game files, code, assets, saves or caches are in this repository.** You need your own copy of
-the title. Not affiliated with or endorsed by its developer or publisher. GPL-3.0-or-later, as VIctory.
+the title. Not affiliated with or endorsed by its developer or publisher. GPL-3.0-or-later, as
+VIctory.
+
+Every number on this page was measured on this machine with this tree. Nothing here is taken from
+another fork's README.
+
+| | |
+|---|---|
+| CPU | Intel Core i7-13700KF (8 P-cores, 8 E-cores, 24 threads) |
+| GPU | NVIDIA GeForce RTX 4070 Ti, 12 GB, driver 621.24, Resizable BAR on |
+| RAM | 32 GB |
+| OS | Windows 11 Home, build 26200 |
+| Profile | Series S: the world drawn at 1280x720, upscaled to 1920x1080 |
+
+## Where it stands (2026-11-27)
+
+**Playable, not smooth.** The opening hours run from the prison through the boat section to the
+house on the Keys, driven by hand, with the HUD, the map, saves and the pause menu working.
+
+### Frame rate
+
+From the layer's own once-a-second frame lines, in the world.
+
+A five-minute run nobody touched (run `G1`, the cutscene and first steps at the house):
+
+| | |
+|---|---|
+| Frame rate, median | **20.6 fps** at about 6,000 draws a frame; 19-24 fps once the area has loaded |
+| A frame, median | 49.5 ms: 39.4 ms preparing on the CPU (21.7 ms of it copies of title memory), 9.6 ms copying back |
+| Device losses | none |
+
+A session played by hand (138 seconds in the world, the house and its jetty), by how much the title
+draws:
+
+| Draws a frame | Seconds | fps, median (p10 - p90) | Preparing | Copying back |
+|---|---|---|---|---|
+| 3,000-5,000 | 10 | **23.8** (12.5 - 25.1) | 34.9 ms | 5.6 ms |
+| 5,000-7,000 | 16 | **17.7** (14.9 - 19.5) | 49.0 ms | 8.2 ms |
+| 7,000 and more | 110 | **17.1** (11.4 - 20.2) | 45.8 ms | 8.0 ms |
+
+Light scenes (open water, about 2,000 draws) reach the title's own cap of 30 fps. Dense places at
+night, 8,000 to 12,000 draws, fall to 11-15 fps.
+
+The limit is not the card: it waits. A frame is as long as one thread of the layer needs to prepare
+the card's work, and that time grows with the number of draws. Per-thread CPU load shows it: a few
+threads busy, the processor as a whole at 40-55 %.
+
+### Memory and heat
+
+| | |
+|---|---|
+| RAM in use, whole PC, heavy scenes | 29-31 GB of 32: no margin. Close the browser and launchers first |
+| The layer's own private memory | 23-25 GB |
+| VRAM in use | 9.3-11.1 GB of 12 |
+| Copies of title buffers in card memory | about 980 MB in 3,440-3,490 copies |
+
+### What is wrong
+
+- **Shadowed areas are too dark and flat, nights most of all.** The title lights them with traced
+  rays, which do not run; a constant stand-in takes their place.
+- **Ten seconds or so at 1-7 fps on entering a new area**, while its textures are read, detiled and
+  sent up.
+- **After 10-20 minutes some draws are dropped** ("no free dynamic descriptor slots"): the card caps
+  the view heap at 1,000,000 where the title asks for 1,245,184.
+- **Five compute programs are refused** on a card of 32-lane waves (no wave32 lowering): two of the
+  water's volumetrics, two tree-culling validations, one triangle collection.
+- **`CS_DefragHeap_ComputeRelocations` (`02384a60fda6f2d0`) panics the translator**
+  (`bitcode.rs`, "use of a void value"). The pipeline build catches it and the program is dropped;
+  `victory shaders` ends with exit code 101 after caching the rest (25,000 of them in 133 s).
+- A small dotted blob in the sky in some views.
 
 ## What this fork adds
 
 - **AMD's PC FidelityFX upscaler in place of the console's.** The title's FSR calls are served by the
-  signed `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK (FSR 3.1), not by the emulated
-  console library (about 140 ms a frame here). Point `VICTORY_FIDELITYFX_DIR` at the folder that holds
-  the DLL (it is not in this repository; take it from AMD's SDK release). `VICTORY_FFX_SHARPNESS=0..1`
-  sets RCAS sharpening (the title asks for none).
-- **Full screen** by F11 or Alt+Enter (frameless, the swap chain stretched; from TaynanGT/Vice-Tay),
-  and `VICTORY_FULLSCREEN=1`. DXGI's own Alt+Enter, which froze the picture, is off.
-- **`VICTORY_AMBIENT_FILE=<file>`**: the indirect light stand-in's setting (`constant:1.2`, `1`, `off`...)
-  is read from the file's first line twice a second, to tune it in a running game (Belobug's idea).
-- `VICTORY_DYNAMIC_SLOTS` is honoured on host heaps capped at 1,000,000 views (NVIDIA).
-- Card copies of title buffers are asked by a list of the touched ones (`VICTORY_CARD_TOUCHED_LIST=0`:
-  as before). No frame-rate change was measured from it.
+  signed `amd_fidelityfx_upscaler_dx12.dll` of AMD's FidelityFX SDK (FSR 3.1.6 here), not by the
+  console library run as translated code. Measured here in the prison prologue: about 4.5 fps with
+  the emulated library, about 15 with the host's, before any of the settings below. Point
+  `VICTORY_FIDELITYFX_DIR` at the folder that holds the DLL; it is not in this repository, take it
+  from AMD's SDK release. `VICTORY_FFX_SHARPNESS=0..1` sets RCAS sharpening (the title asks for
+  none; 0.5 is used here).
+- **Full screen** by F11 or Alt+Enter (frameless, the swap chain stretched; the code is
+  TaynanGT/Vice-Tay's), and `VICTORY_FULLSCREEN=1`. DXGI's own Alt+Enter, which froze the picture,
+  is off.
+- **`VICTORY_AMBIENT_FILE=<file>`**: the stand-in's setting (`constant:1.2`, `1`, `off`...) is read
+  from the file's first line twice a second, to tune it in a running game (the idea is Belobug's).
+- `VICTORY_DYNAMIC_SLOTS` is honoured on host heaps capped at 1,000,000 views. Not tested yet.
+- Card copies of title buffers are asked by a list of the touched ones
+  (`VICTORY_CARD_TOUCHED_LIST=0`: all of them, as before). See below: no gain.
 
-## Settings that mattered on the RTX 4070 Ti
+## What was measured
 
-Measured in the same cutscene of 5,000-6,000 draws a frame, Series S, 1280x720 upscaled to 1920x1080:
+### What helped
 
-| Setting | Effect here |
+| Setting | Measured here |
 |---|---|
-| `VICTORY_CARD_BUFFERS_MIN_KB=64` with `VICTORY_CARD_BUFFERS_MB=2048` | 13.7-14.5 fps to 20.1-20.4 fps in alternating runs: the default cap of 512 MB on a 12 GB card left about 180 MB a frame to be snapshotted and compared on the CPU |
-| `VICTORY_TEXTURE_NO_WAIT=0` | no more pixelated, noisy skin |
-| `VICTORY_AMBIENT=constant:1.2` | shaded sides less black (ray tracing does not run) |
-| `VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708` | the water's two tiled volumetrics run by half tiles in the approximate wave32 form and drew flickering squares on the water; left out |
-| `VICTORY_WAVE_LOCAL=idiom` | do not: it refuses 47 programs (cascade shadows, the irradiance cache) |
-| NVIDIA Smooth Motion (driver frame generation; needs hardware-accelerated GPU scheduling) | 19 rendered fps shown as 38 |
+| `VICTORY_CARD_BUFFERS_MIN_KB=64` with **`VICTORY_CARD_BUFFERS_MB=2048`** | The default cap on a 12 GB card is 512 MB, which left about 180 MB a frame to be snapshotted and compared on the CPU. Four alternating runs of 4.5 minutes: 14.5 and 13.7 fps median without, **20.1 and 20.4** with. Copying back fell from 23 ms to 10 ms a frame in every run with it. 808-980 MB are used; no buffer was turned down |
+| `VICTORY_TEXTURE_NO_WAIT=0` | No more pixelated, noisy skin on characters |
+| `VICTORY_AMBIENT=constant:1.2` (0.8 before) | Shaded sides less black |
+| `VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708` | The water's two tiled volumetrics take the approximate wave32 form (each half-wave its own result) and drew flickering squares on the water. Left out, the water is clean |
+| New thermal paste | The CPU fell from 97-98 C to 76-83 C in the same scenes |
+| NVIDIA Smooth Motion (driver frame generation; needs Windows' hardware-accelerated GPU scheduling) | 19 rendered fps shown as 38. Input still answers at the rendered rate |
 
-Known here: about 17-24 fps in the open world, 30 in light scenes; 29-31 GB of RAM in heavy scenes
-(tight on a 32 GB PC); `CS_DefragHeap_ComputeRelocations` (02384a60fda6f2d0) panics the translator
-(`bitcode.rs`, "use of a void value") and is dropped; ten seconds of 1-7 fps on entering a new area.
+### What gave nothing
 
-Everything below is DoubleGhosty/cool_fox's own README.
+Each was run against a control. Left in, off or unset.
 
----
-# cool_fox
+| Tried | Result |
+|---|---|
+| Renderer port 1 (`VICTORY_PORT_CONSTANTS=1`), once it placed the 185 MB heap | 25 MB a frame sent up instead of 38-48, and the same 17.3 fps |
+| Renderer port 5 (`VICTORY_PORT_CBV=1`) | Places nothing on this card: raw twins need a view heap of 2^22 slots, the card gives 1,000,000 |
+| `VICTORY_WINDOWS_BAR_MB=1024` and `3072` | Within the noise between two control runs; 12-40 MB went that way |
+| `VICTORY_CARD_WINDOWS_MB`, `VICTORY_HEAP_SYNC_EARLY=1`, `VICTORY_WIDE_SPIN` | Within the noise |
+| The touched list of card copies (this fork) | 13.8 and 16.2 fps with, 14.0 and 16.7 without |
+| A fast core kept for the submitting thread (tried, not kept) | 16.4 and 17.6 fps with, 17.1 without; the thread worked longer |
+| Series X profile | 7.2 fps |
 
-[![CI](https://github.com/DoubleGhosty/cool_fox/actions/workflows/ci.yml/badge.svg)](https://github.com/DoubleGhosty/cool_fox/actions/workflows/ci.yml)
+### What made it worse
 
-Experimental compatibility layer and shader translation runtime for running Xbox Series (Scarlett / GDK) x64 executables natively on Windows D3D12 (AMD Radeon and NVIDIA GeForce).
+| Tried | Result |
+|---|---|
+| `VICTORY_WAVE_LOCAL=idiom` | Refuses 47 programs, cascade shadows and the irradiance cache among them: characters and props go dark |
+| TaynanGT/Vice-Tay's switches for its 4070 machine, on a merge of that tree | 7.5 fps, 30 GB of RAM, characters drawn as noise. The same tree without them: 20.1 fps, clean |
 
-> **Legal notice:** This repository contains no copyrighted game code, keys, assets, or executables. It does not provide or link to any third-party software, and does not instruct or encourage bypassing console protections. Use only with software you are legally entitled to run. All original code here is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE) and [docs/asset-policy.md](docs/asset-policy.md)).
+### How the numbers were taken, and what they are worth
 
----
+- Frame rates are the median of the once-a-second frame lines with over 1,000 draws a frame.
+- The title does not resume at the same spot twice, so two runs never draw the same thing. A
+  difference of 1-2 fps between two runs means nothing here; only differences that repeat in
+  alternating runs, or that show in a figure that does not depend on the scene (the copy-back time
+  above), are called a gain.
+- Several early comparisons were spoiled by someone playing in the test window; they are not
+  reported.
 
-## Key Features & Recent Improvements
+## Running it
 
-- **Pareto Memory Residency & 32 GB RAM Support:** Adaptive GPU memory residency limits, preventing WDDM paging exhaustion (`0x8007000E`) on 16–32 GB systems.
-- **Pipeline & Descriptor Stability:**
-  - `VICTORY_PIPELINE_WAIT_MS=0` & `VICTORY_LIBRARY_STORE_LATER=1` in launchers to eliminate 500 ms frame stalls and 200 ms+ pipeline-library save hitches.
-  - Panic-safe pipeline worker queue (`Pending::make_with`) so a failed translation never hangs waiting threads.
-  - `submit_split` dynamic descriptor slot release (`list::tables_done`) and `alias_of` reference pinning (`Held` guard) to prevent slot exhaustion and use-after-free during async texture aliasing.
-  - DirectStorage staging buffer cleanup and idle list/upload trimming (`VICTORY_LIST_IDLE_TRIM_S`).
-- **Shader & Ray Tracing Fixes:**
-  - Shader LOD slot fix (leaves unused LOD slots undefined in array texture coordinate queries to pass DXIL validation).
-  - Wave32 cascade lowering, scoped submerged shader lowering, and dynamic view address buffer indexing (`SLOT_VIEW_ADDRESSES`) for ray-tracing BVH descriptors.
-  - Voxel visibility wave64 mask provenance recovery and blendshape pre-dispatch initialization.
-- **NVIDIA & Video Synchronization:** Synchronous flush for decoded video frame copies (`VICTORY_THIN=0`, `VICTORY_JOIN_PARTS=0` by default in launchers for NVIDIA compatibility) and constant ambient lighting (`VICTORY_AMBIENT=constant:0.8`).
-- **Wine / Proton & DXIL Robustness:** Code-generated root signatures for `vkd3d-shader`, single-latch DXIL loop CFG normalization, and 256 MiB pipeline worker stack.
-- **Custom Resolution, Scaling & Framerate:**
-  - `VICTORY_OUTPUT=1920x1080` (or `2560x1440`) and `VICTORY_RENDER_SCALE=0.667..1.0`.
-  - `VICTORY_FRAME_INTERVAL_MS=16.667` (60 FPS) or `8.333` (120 FPS) while keeping simulation timing at 1.00x.
-- **Optional Renderer Ports (Opt-in):** `VICTORY_PORT_CONSTANTS=1` and `VICTORY_PORT_CBV=1` (off by default in launchers for stability on 8 GB NVIDIA GPUs).
-
----
-
-## How to Run
-
-### Requirements
-- Windows 10/11 x64
-- CPU with AVX2 support
-- Direct3D 12 GPU with Shader Model 6.6 and Mesh Shaders
-- Rust toolchain (see `rust-toolchain.toml`) and MSVC C++ Build Tools (with Windows SDK)
-
-### Build from Source
+Windows 11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6 and mesh shaders, Rust (the
+toolchain is pinned), the MSVC build tools, your own dump of the title.
 
 ```powershell
-git clone https://github.com/DoubleGhosty/cool_fox.git
-cd cool_fox
-cargo build --release --locked -p victory
+git clone https://github.com/Spaghetih/victory-sley-fork
+cd victory-sley-fork
+copy victory.example.toml victory.toml      # then set your paths, outside this folder
+cargo build --release -p victory
+target\release\victory.exe shaders          # translates every shader ahead; minutes
 ```
 
-### Launch
+The settings this page was measured with (a batch file; set your own paths):
 
-```powershell
-$env:VICTORY_GAME_DIR = 'D:\path\to\your\title'
-.\Play-VIctory.cmd
+```bat
+set VICTORY_FIDELITYFX_DIR=<folder of amd_fidelityfx_upscaler_dx12.dll>
+set VICTORY_FFX_SHARPNESS=0.5
+set VICTORY_AMBIENT_AIR=1.5
+set VICTORY_AMBIENT=constant:1.2
+set VICTORY_TEXTURE_NO_WAIT=0
+set VICTORY_TEXTURE_GUARD=0
+set VICTORY_RELAY=2
+set VICTORY_RELAY_COPY=1
+set VICTORY_WIDE_BACK=1
+set VICTORY_CARD_REHASH_RUNS=1
+set VICTORY_CARD_STEPS=2
+set VICTORY_CARD_AWAKE=1
+set VICTORY_CARD_BUFFERS_MIN_KB=64
+set VICTORY_CARD_BUFFERS_MB=2048
+set VICTORY_JOIN_COPIES=1
+set VICTORY_JOIN_PARTS=8
+set VICTORY_THIN=1
+set VICTORY_INDIRECT_WINDOW=1
+set VICTORY_INDIRECT_BATCH=2
+set VICTORY_MAP_THREADS=1
+set VICTORY_SHOW_AFTER=1
+set VICTORY_UPLOAD_AHEAD=1
+set VICTORY_LEVELS_ON_DEMAND=1
+set VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708
+target\release\victory.exe run <the title's executable> --console series-s --execute
 ```
 
-For 4 GB VRAM GPUs or low-memory systems:
+If the picture turns posterized (flat bands in the sky, black holes in the brightest lights), the
+pipeline library is damaged: close the game and delete `pipelines\host-pipelines.bin` in the cache
+folder. The first minutes stutter while it is made again.
 
-```powershell
-.\Play-VIctory-4GB.cmd
-```
+If stretched bodies or objects show (a white band across the screen), `VICTORY_RELAY=1` with
+`VICTORY_CARD_STEPS=0` is the fix other forks give for it. Its cost here is not measured cleanly.
 
-*(Note: `Play-VIctory-4GB.cmd` caps card buffers to `VICTORY_CARD_BUFFERS_MB=256` and targets `--console series-s`; on 8 GB+ GPUs, use `Play-VIctory.cmd` instead. On 16 GB RAM machines, ensure an adequate Windows pagefile is configured to avoid commit exhaustion.)*
+## Where this tree comes from
 
-### Diagnostics & Pre-warming
+Our work sits on [DoubleGhosty/cool_fox](https://github.com/DoubleGhosty/cool_fox) (merged up to
+2026-11-27), a continuation of codec-d/cool_fox, which is
+[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX) with work for NVIDIA
+cards on top, itself from [fxceless/victory-fork](https://github.com/fxceless/victory-fork) and
+[Marvisak/VIctory](https://github.com/Marvisak/VIctory). The history is kept, and commits taken from
+elsewhere name their author. Their README, with their own measurements and credits, is kept as
+[docs/README-cool_fox.md](docs/README-cool_fox.md); every `VICTORY_...` switch is described in a
+comment where the code reads it.
 
-```powershell
-copy victory.example.toml victory.toml      # set your local paths outside this repo
-cargo build --locked --profile diag -p victory --features diagnostics
-scripts\play.ps1 -Exe <path_to_executable>
-```
-
-`scripts\play.ps1 -Safe` disables newer experimental paths; `-RayTracing` enables ray-traced indirect lighting.
-
-To pre-translate shaders or pre-warm cached pipelines ahead of time:
-
-```powershell
-target\diag\victory.exe shaders <archive_paths>
-target\diag\victory.exe warm --used
-```
-
-Commands, debugging switches, and technical notes are documented in [docs/README-fxceless.md](docs/README-fxceless.md) and [docs/findings.md](docs/findings.md). Every `VICTORY_...` environment variable is also documented where it is read in the source.
-
----
-
-## Architecture Highlights
-
-- **Recorded Command Lists (`VICTORY_THIN`):** List calls are recorded on the title's threads and translated across worker threads.
-- **Parallel Submission Prep (`VICTORY_ASYNC_SUBMIT`, `VICTORY_JOIN_PARTS`):** Frame preparation, AVX2 comparisons, descriptor records, and landings are parallelized and joined in submission order.
-- **Write-Guard Relay (`VICTORY_RELAY`, `VICTORY_LAND`):** GPU-written buffers are read back by changed dwords on a dedicated relay thread.
-- **On-Card Buffer Fills (`VICTORY_CARD_STEPS`):** Buffer fills depending on card-resident bytes execute on the GPU instead of stalling the CPU.
-- **Dedicated Texture Copy Queue & Read-Back:** Textures upload on a dedicated copy queue; GPU-written textures read by the CPU are copied back cleanly.
-- **Frame Record & Replay:** Per-pass timing and shader variant comparison via `VICTORY_RECORD` ([docs/replay.md](docs/replay.md)).
-
----
-
-## Credits & Upstream
-
-This repository builds on the work of many contributors across the VIctory ecosystem, preserving commit history and attribution:
-
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors: loader, HLE services, D3D12 backend, and shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: base fork and upstream pull requests.
-- **codec-d / CGBJ**: `cool_fox` runtime and pareto residency architecture.
-- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**: multi-threaded command list recording, framerate unlocking, and renderer ports.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes, cube gradients, sparse textures, and Wave64/DXIL passes.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: ambient lighting, pipeline workers, and integer target blend protections.
-- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**, **Geckomacabre**, and **cxy0072019-sketch**.
-- **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was studied as reference; no XCL code is included.
-
----
+- **Marvisak/VIctory** and its contributors: the loader, the runtime services, the Direct3D 12 back
+  end and the shader recompiler.
+- **DoubleGhosty/cool_fox** and **codec-d**: the base, the wave32 lowerings, renderer port 1's fix
+  (our report, issue 23).
+- **avatarmanz/VIctory-7900XTX**, **fxceless/victory-fork** and the people whose pull requests they
+  carry.
+- **[TaynanGT/Vice-Tay](https://github.com/TaynanGT/Vice-Tay)**: the full-screen switch.
+- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: the ambient
+  light stand-in's idea and the tuning from a file.
+- **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)**: where the
+  causes of the pixelated skin and the stretched bodies were written down, and the dynamic slots on
+  capped heaps.
+- AMD's FidelityFX SDK supplies the upscaler DLL; it is not redistributed here.
+- This fork's changes were made with [Claude Code](https://claude.com/claude-code).
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [docs/asset-policy.md](docs/asset-policy.md).
+GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file it does not cover is named in
+[docs/asset-policy.md](docs/asset-policy.md).
