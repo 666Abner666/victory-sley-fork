@@ -370,8 +370,14 @@ extern "C" fn ffxCreateContext(
     };
     if let Some(id) = std::env::var("VICTORY_FFX_VERSION").ok().and_then(|want| version_id(host, &want)) {
         chosen.id = id;
-        chosen.header.next = backend.header.next;
-        backend.header.next = &raw mut chosen.header;
+        // Behind our backend, through the chain that holds it (`link`): the
+        // host reads it there, not by this function's name for it.
+        let ours = upscale.header.next;
+        // SAFETY: our own backend, linked just above and alive for the call.
+        unsafe {
+            chosen.header.next = (*ours).next;
+            (*ours).next = &raw mut chosen.header;
+        }
     }
     // SAFETY: a PC chain; the title's later descriptions live for the call.
     let code = unsafe { (host.create)(context, &mut upscale.header, memory) };
