@@ -110,6 +110,37 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    /// The frame the hash last found the memory changed ([`by_turns`]).
+    changed: u64,
+}
+
+impl Last {
+    /// The memory's hash is another: `hash`.
+    fn found(&mut self, hash: Digest) {
+        self.hash = Some(hash);
+        self.changed = crate::frame::current();
+    }
+}
+
+/// Whether a texture that is not guarded (`VICTORY_TEXTURE_GUARD=0`) and
+/// whose memory the hash found the same for [`HOT_FRAMES`] frames is hashed
+/// every fourth frame only, the textures taking turns by their address
+/// (`VICTORY_TEXTURE_TURNS=1`; off by default).
+///
+/// Without the guard every texture a frame's lists sample is hashed at
+/// every check: 173 MB a frame of which 1.4 MB had changed (RTX 4070 Ti,
+/// 27/11, 20 fps, 3,900 draws), and "a texture's refresh" was 4 to 8 ms of
+/// the chain each of a timeline's frames came out of, the longest piece of
+/// our own in it. A texture that changes is hashed at every check again
+/// from the check that finds it, so one written every frame is never late;
+/// one that changes after 64 frames of rest shows up to three frames late.
+fn by_turns() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_TEXTURE_TURNS") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_TURNS").is_some_and(|v| v == "1"))
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -1392,6 +1423,14 @@ impl Staging {
             }
             blind = unwritten;
         }
+        // At rest and not its turn ([`by_turns`]).
+        if !alone && !exact && last.hash.is_some() && by_turns() {
+            const EVERY: u64 = 4;
+            let frame = crate::frame::current();
+            if frame >= last.changed + HOT_FRAMES && !frame.wrapping_add((start >> 16) as u64).is_multiple_of(EVERY) {
+                return 0;
+            }
+        }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
             if blind && hot_textures() {
@@ -1438,7 +1477,7 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return false;
                 }
-                last.hash = Some(hash);
+                last.found(hash);
                 if read.iter().all(|&b| b == 0) {
                     return false;
                 }
@@ -1462,7 +1501,7 @@ impl Staging {
                 if last.hash == Some(hash) {
                     return size;
                 }
-                last.hash = Some(hash);
+                last.found(hash);
                 found_blind(last);
                 self.detile(tiled);
                 #[cfg(feature = "diagnostics")]
@@ -1479,7 +1518,7 @@ impl Staging {
         if last.hash == Some(hash) {
             return size;
         }
-        last.hash = Some(hash);
+        last.found(hash);
         found_blind(last);
         self.detile(tiled);
         #[cfg(feature = "diagnostics")]
@@ -1502,7 +1541,7 @@ impl Staging {
             }
             let hash = digest(read);
             if last.hash != Some(hash) {
-                last.hash = Some(hash);
+                last.found(hash);
                 self.detile(read);
             }
             true
@@ -1545,7 +1584,7 @@ impl Staging {
                 crate::watch::change_over();
             }
             if got != 0 {
-                last.hash = Some(digest(read));
+                last.found(digest(read));
                 self.detile(read);
             }
             got
