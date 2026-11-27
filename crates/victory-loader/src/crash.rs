@@ -17,8 +17,8 @@ use windows_sys::Win32::Foundation::{
 };
 
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, M128A, RtlLookupFunctionEntry,
-    RtlVirtualUnwind, SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER,
+    AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, M128A, RtlCaptureContext,
+    RtlLookupFunctionEntry, RtlVirtualUnwind, SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -467,6 +467,12 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: the system passes valid exception pointers.
+    if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ACCESS_VIOLATION
+        && unsafe { unwind_fault(info) }
+    {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passes valid exception pointers.
     if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
@@ -658,6 +664,51 @@ pub(crate) struct Aligned16(pub(crate) CONTEXT);
 /// pushes no more than `MAX_FRAMES`, so it does not allocate when `frames`
 /// has that capacity (another thread may be suspended holding the heap).
 pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mut Vec<u64>) {
+    // SAFETY: zeroed is a valid CONTEXT.
+    let mut back = Aligned16(unsafe { std::mem::zeroed() });
+    // SAFETY: writes this thread's context as it is here.
+    unsafe { RtlCaptureContext(&mut back.0) };
+    // (Here a second time when the unwinding faulted: `unwind_fault`.)
+    if UNWIND_FELL.with(|f| f.replace(false)) {
+        return;
+    }
+    UNWIND_BACK.with(|b| b.set(&raw const back.0));
+    unwind_frames(context, low, high, frames);
+    UNWIND_BACK.with(|b| b.set(std::ptr::null()));
+}
+
+thread_local! {
+    /// While this thread unwinds another's stack: where it goes on if that
+    /// faults.
+    static UNWIND_BACK: std::cell::Cell<*const CONTEXT> = const { std::cell::Cell::new(std::ptr::null()) };
+    /// The unwinding faulted, and the thread is back where it began.
+    static UNWIND_FELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An access violation while this thread unwinds a stack ([`unwind_into`]):
+/// the thread goes on from where the unwinding began, with the frames found
+/// so far. A thread sampled at any instruction can hold a frame register
+/// that is not one yet, and `RtlVirtualUnwind` reads through it: the
+/// profiler ended a run that way after 35 seconds of samples (read 0x5a8,
+/// in the title's image).
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn unwind_fault(info: *mut EXCEPTION_POINTERS) -> bool {
+    let back = UNWIND_BACK.with(|b| b.replace(std::ptr::null()));
+    if back.is_null() {
+        return false;
+    }
+    UNWIND_FELL.with(|f| f.set(true));
+    // SAFETY: the context of `unwind_into`'s frame, which is still there
+    // (the fault is below it); the system's record of this thread.
+    unsafe { std::ptr::copy_nonoverlapping(back, (*info).ContextRecord, 1) };
+    true
+}
+
+/// [`unwind_into`]'s frames.
+#[inline(never)]
+fn unwind_frames(context: CONTEXT, low: usize, high: usize, frames: &mut Vec<u64>) {
     // `RtlVirtualUnwind` writes the context with 16-byte aligned stores, and
     // windows-sys declares `CONTEXT` without that alignment: a by-value copy on
     // the stack can land 8 bytes off and fault (seen in a debug build).

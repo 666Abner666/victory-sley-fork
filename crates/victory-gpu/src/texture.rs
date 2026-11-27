@@ -376,6 +376,31 @@ fn no_wait() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"))
 }
 
+/// Whether the refresh of a texture whose staging buffer was filled before
+/// goes on without waiting for the runtime's remapping
+/// (`VICTORY_TEXTURE_FILLED_NO_WAIT=1`; off by default), as [`no_wait`] has
+/// every refresh do. A first filling still waits.
+///
+/// [`no_wait`] filled a staging buffer that held nothing from the pages
+/// that were there at that moment, and textures showed as noise and coarse
+/// blocks (RTX 4070 Ti, 26/11); without it every refresh waits, and with
+/// `VICTORY_TEXTURE_GUARD=0` every texture is looked at every frame: in a
+/// profile of the submitting thread (27/11, 35 s of world, 16.7 fps) 17.6 %
+/// of its samples stood in this wait, and the threads together waited 65 ms
+/// a frame of the 108 ms of their refreshes.
+///
+/// A texture that was filled is read through the kernel while the runtime
+/// remaps; if a page of it is away at that moment it keeps what it holds and
+/// is looked at again a frame later. Nothing is ever filled in part.
+fn filled_no_wait() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_TEXTURE_FILLED_NO_WAIT") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILLED_NO_WAIT").is_some_and(|v| v == "1"))
+}
+
 /// Whether a refresh that does not wait ([`no_wait`]) and finds a page
 /// missing fills a staging buffer that was never filled from the pages that
 /// are there (`VICTORY_TEXTURE_FILL=0`: it was left as it was made).
@@ -1381,7 +1406,7 @@ impl Staging {
         // stays mapped (see `crate::watch::title_memory_reading`; without
         // it a page went between the asking and the read in runs 71 and
         // 74).
-        let _mapped = if no_wait() && !exact {
+        let _mapped = if !exact && (no_wait() || (last.hash.is_some() && filled_no_wait())) {
             // Not waited for: while the runtime remaps title memory the
             // texture is read through the kernel instead, whole or not at
             // all (`no_wait`).
