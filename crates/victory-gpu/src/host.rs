@@ -3661,7 +3661,18 @@ fn joins_asked() -> (usize, usize) {
     let (parts, lists) = *MOST.get_or_init(|| (of("VICTORY_JOIN_PARTS").unwrap_or(1).max(1), of("VICTORY_JOIN_LISTS").unwrap_or(48).max(1)));
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VICTORY_JOIN_PARTS") {
-        return (if on { 8 } else { 1 }, lists);
+        // `VICTORY_JOIN_PARTS_AB=<off>,<on>`: the two numbers that take
+        // turns, in place of 1 and 8 (to set 8 against 16 or 32).
+        static TURNS: OnceLock<(usize, usize)> = OnceLock::new();
+        let (off, high) = *TURNS.get_or_init(|| {
+            let asked = std::env::var("VICTORY_JOIN_PARTS_AB").ok();
+            let mut numbers = asked.iter().flat_map(|v| v.split(',')).filter_map(|n| n.trim().parse::<usize>().ok());
+            match (numbers.next(), numbers.next()) {
+                (Some(off), Some(high)) => (off.max(1), high.max(1)),
+                _ => (1, 8),
+            }
+        });
+        return (if on { high } else { off }, lists);
     }
     (parts, lists)
 }

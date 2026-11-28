@@ -569,22 +569,37 @@ impl Work for Job {
                     || crate::host::late_met_known(wait) == Some(true)
                     || hosts().any(|list| crate::host::will_meet(list, wait));
                 if !met {
+                    NOT_JOINED[0].fetch_add(1, Relaxed);
                     return Err(next);
                 }
             }
             &Job::Wait(fence, value) => {
                 if crate::fence::completed(fence as This) < value && !signals.iter().any(|&(f, v)| f == fence && v >= value) {
+                    NOT_JOINED[1].fetch_add(1, Relaxed);
                     return Err(next);
                 }
             }
             Job::Signal(..) => {}
             Job::Run(_, more, order) => {
                 let runs: Vec<&crate::host::HostList> = order.iter().map(|&i| more[i].host()).collect();
-                if count >= most || lists.1.len() + runs.len() > most_lists || !crate::host::joinable(hosts(), &runs) {
+                let why = if count >= most {
+                    Some(2)
+                } else if lists.1.len() + runs.len() > most_lists {
+                    Some(3)
+                } else if !crate::host::joinable(hosts(), &runs) {
+                    Some(4)
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    NOT_JOINED[why].fetch_add(1, Relaxed);
                     return Err(next);
                 }
             }
-            Job::Joined(..) | Job::Present(..) | Job::Lists(..) => return Err(next),
+            Job::Joined(..) | Job::Present(..) | Job::Lists(..) => {
+                NOT_JOINED[5].fetch_add(1, Relaxed);
+                return Err(next);
+            }
         }
         let taken = std::mem::replace(self, Job::Wait(0, 0));
         let (queue, mut lists, mut order, mut parts, mut signals) = match taken {
@@ -694,6 +709,13 @@ static QUEUED: AtomicU64 = AtomicU64::new(0);
 /// present, and for a drain, and the drains; what our thread worked; waits
 /// not met at a present.
 static STATS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+
+/// Since the last frame-rate line, what ended a run of parts prepared
+/// together ([Job::take_along]): a wait for a value not met, a wait for a
+/// fence not met, as many parts as may be joined, as many lists, a part
+/// that reads what the ones before it write, and what is no part (a
+/// present, lists to translate).
+static NOT_JOINED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 const RUNS: usize = 0;
 const PRESENTS: usize = 1;
 const DEPTH: usize = 2;
@@ -945,6 +967,18 @@ pub(super) fn line(frames: f64) {
         s[DRAINS] / frames,
         s[FORCED] / frames,
         s[JOINED] / frames
+    );
+    let n: Vec<f64> = NOT_JOINED.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "what ended the runs of parts prepared together, per frame: {:.1} a wait for a value not met, {:.1} a wait for a fence not \
+         met, {:.1} the most parts (VICTORY_JOIN_PARTS), {:.1} the most lists (VICTORY_JOIN_LISTS), {:.1} a part that reads what \
+         the ones before it write, {:.1} a present or lists to translate",
+        n[0],
+        n[1],
+        n[2],
+        n[3],
+        n[4],
+        n[5]
     );
 }
 
