@@ -18,7 +18,7 @@ another fork's README.
 | OS | Windows 11 Home, build 26200 |
 | Profile | Series S: the world drawn at 1280x720, upscaled to 1920x1080 |
 
-## Where it stands (2026-11-27)
+## Where it stands (2026-11-28)
 
 **Playable, not smooth.** The opening hours run from the prison through the boat section to the
 house on the Keys, driven by hand, with the HUD, the map, saves and the pause menu working.
@@ -47,6 +47,10 @@ draws:
 Light scenes (open water, about 2,000 draws) reach the title's own cap of 30 fps. Dense places at
 night, 8,000 to 12,000 draws, fall to 11-15 fps.
 
+Those two tables are of 27 November. With what was added on the 28th (textures hashed by turns,
+mimalloc, the two guard switches; see below) the unattended test scene runs at 24-26 fps at 4,000 to
+5,000 draws a frame, 29 fps at 3,400. A played session with all of it is not measured yet.
+
 The limit is not the card: it waits. A frame is as long as one thread of the layer needs to prepare
 the card's work, and that time grows with the number of draws. Per-thread CPU load shows it: a few
 threads busy, the processor as a whole at 40-55 %.
@@ -57,6 +61,7 @@ threads busy, the processor as a whole at 40-55 %.
 |---|---|
 | RAM in use, whole PC, heavy scenes | 29-31 GB of 32: no margin. Close the browser and launchers first |
 | The layer's own private memory | 23-25 GB |
+| The process's memory in RAM, test scene at 390 s | 24.0 GB on the process heap, 21.2 GB with mimalloc (18.3 GB in a later, lighter run) |
 | VRAM in use | 9.3-11.1 GB of 12 |
 | Copies of title buffers in card memory | about 980 MB in 3,440-3,490 copies |
 
@@ -67,12 +72,16 @@ threads busy, the processor as a whole at 40-55 %.
 - **Ten seconds or so at 1-7 fps on entering a new area**, while its textures are read, detiled and
   sent up.
 - **After 10-20 minutes some draws are dropped** ("no free dynamic descriptor slots"): the card caps
-  the view heap at 1,000,000 where the title asks for 1,245,184.
-- **Five compute programs are refused** on a card of 32-lane waves (no wave32 lowering): two of the
-  water's volumetrics, two tree-culling validations, one triangle collection.
-- **`CS_DefragHeap_ComputeRelocations` (`02384a60fda6f2d0`) panics the translator**
-  (`bitcode.rs`, "use of a void value"). The pipeline build catches it and the program is dropped;
-  `victory shaders` ends with exit code 101 after caching the rest (25,000 of them in 133 s).
+  the view heap at 1,000,000 where the title asks for 1,245,184. The pool also ran out for a moment
+  on arriving in the world. wike1701's fix (slots given back only to the heap that took them, from
+  trustno1-coder/VIctory-NVIDIA) is in; a long session with it is not checked yet.
+- **Ten compute programs had no lowering** for a card of 32-lane waves: five particle emitters from
+  models, two tree-culling validations, two of the water's volumetrics, one triangle collection.
+  Nine lower with wave-wide branches when named in `VICTORY_WAVE_WIDE_ONLY` (below); the triangle
+  collection (`6b82bc7d22016cb5`) is still refused. What they change on screen is not checked yet.
+- `CS_DefragHeap_ComputeRelocations` (`02384a60fda6f2d0`) translates since the fix below, and
+  runs, but its half-meets keep the card busy: 20.3 fps with it against 24.1 without, in the same
+  scene. It is left out here (`VICTORY_SKIP_PIPELINES`).
 - A small dotted blob in the sky in some views.
 
 ## What this fork adds
@@ -89,6 +98,24 @@ threads busy, the processor as a whole at 40-55 %.
   is off.
 - **`VICTORY_AMBIENT_FILE=<file>`**: the stand-in's setting (`constant:1.2`, `1`, `off`...) is read
   from the file's first line twice a second, to tune it in a running game (the idea is Belobug's).
+- **`VICTORY_TEXTURE_TURNS=1`**: a texture whose memory the hash found the same for 64 frames is
+  hashed every fourth frame only, the textures taking turns. Without the guard
+  (`VICTORY_TEXTURE_GUARD=0`, needed here for clean skin) every sampled texture was hashed at every
+  check: 173 MB a frame for 1.4 MB changed. A texture that changes after a rest may show three
+  frames late.
+- **mimalloc for the layer's own allocations** (`VICTORY_ALLOC=system`: the process heap, as
+  before). The process heap held 3.96 GB in 251 segments for 1.25 GB of blocks alive.
+- **A translator fix**: a half-meet asked for in a block lowered earlier (a mask exchanged where it
+  was made) took that block's branch and left the lowering behind it; the block's successors were
+  reached by nothing. `CS_DefragHeap_ComputeRelocations` panicked on it. No shader of the 25,000
+  panics now, and the message names what reads an instruction of no block.
+- **The sampling profiler survives a fault** while it unwinds another thread's stack (it ended a
+  run after 35 seconds of samples).
+- A line of the dynamic descriptor slots' use (free now, fewest since the last line and since the
+  start), and a line of what ends the runs of submission parts prepared together.
+- From trustno1-coder/VIctory-NVIDIA: dynamic slots given back only to their heap (wike1701), raw
+  buffer views kept inside their buffer (CuteBooty), violet probe garbage dropped before the ambient
+  raise (Ahyildiz), helpers at the submitting thread's priority (Indy2l; no gain here, see below).
 - `VICTORY_DYNAMIC_SLOTS` is honoured on host heaps capped at 1,000,000 views. Not tested yet.
 - Card copies of title buffers are asked by a list of the touched ones
   (`VICTORY_CARD_TOUCHED_LIST=0`: all of them, as before). See below: no gain.
@@ -100,6 +127,10 @@ threads busy, the processor as a whole at 40-55 %.
 | Setting | Measured here |
 |---|---|
 | `VICTORY_CARD_BUFFERS_MIN_KB=64` with **`VICTORY_CARD_BUFFERS_MB=2048`** | The default cap on a 12 GB card is 512 MB, which left about 180 MB a frame to be snapshotted and compared on the CPU. Four alternating runs of 4.5 minutes: 14.5 and 13.7 fps median without, **20.1 and 20.4** with. Copying back fell from 23 ms to 10 ms a frame in every run with it. 808-980 MB are used; no buffer was turned down |
+| **`VICTORY_TEXTURE_TURNS=1`** (this fork) | Switched every 20 s in one run, 24 phases at about 3,500 draws: **39.7 ms a frame with, 44.0 without** (25.2 fps against 22.7), the lower in each of the 12 pairs of neighbouring phases. 41 MB of textures hashed a frame instead of 173 |
+| mimalloc (this fork) | Two runs of 400 s in the test scene: the process held 21.2 GB in RAM at 390 s against 24.0 GB, the PC had 3.8 GB free against 1.8. On the process heap it grew through the run (22.6 to 24.0 GB); with mimalloc it stayed at about 21 GB |
+| `VICTORY_PORT_GUARD=1` with `VICTORY_PORT_GUARD_PLAN=1` | The two together, switched every 20 s: 40.3 ms a frame against 42.4 over 7 phases each (the scene grew lighter through the run, which favours them by up to half of that). With the plan on, the guard switched: the lower in 12 of 13 phases set against their two neighbours, by 0.6 ms at 29 fps, near the title's cap. Either alone does nothing. Three days earlier, before the two rows above, they were slower |
+| `VICTORY_WAVE_WIDE_ONLY=<the nine hashes>` | Nine of the ten refused compute programs translate and run. 330 s in the test scene: no device loss, 24.4 fps at 5,275 draws, as without |
 | `VICTORY_TEXTURE_NO_WAIT=0` | No more pixelated, noisy skin on characters |
 | `VICTORY_AMBIENT=constant:1.2` (0.8 before) | Shaded sides less black |
 | `VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708` | The water's two tiled volumetrics take the approximate wave32 form (each half-wave its own result) and drew flickering squares on the water. Left out, the water is clean |
@@ -118,6 +149,11 @@ Each was run against a control. Left in, off or unset.
 | `VICTORY_CARD_WINDOWS_MB`, `VICTORY_HEAP_SYNC_EARLY=1`, `VICTORY_WIDE_SPIN` | Within the noise |
 | The touched list of card copies (this fork) | 13.8 and 16.2 fps with, 14.0 and 16.7 without |
 | A fast core kept for the submitting thread (tried, not kept) | 16.4 and 17.6 fps with, 17.1 without; the thread worked longer |
+| `VICTORY_TEXTURE_FILLED_NO_WAIT=1` (this fork: a texture filled before does not wait for the runtime's remapping) | The wait goes (43 to 1 ms a frame over all threads), frames stay as long: 50.0 ms against 50.4 |
+| `VICTORY_HELPER_PRIORITY` (Indy2l's, on by default upstream; `0` here) | 43.3 ms a frame on against 43.1 off, at 5,500 draws. Its author measured it on six cores; this CPU has sixteen |
+| `VICTORY_WINDOW_KB=1024` | 18,624 MB in RAM against 18,600 |
+| `VICTORY_LIST_IDLE_TRIM_S=10` | The driver's heaps 2,606 MB against 2,615 |
+| A higher `VICTORY_JOIN_PARTS` or `VICTORY_JOIN_LISTS` | Not run: of 22 ends of joined runs a frame, 12 are a part that reads what the ones before it write, 6 a wait for a value not met, 3 the caps |
 | Series X profile | 7.2 fps |
 
 ### What made it worse
@@ -125,6 +161,7 @@ Each was run against a control. Left in, off or unset.
 | Tried | Result |
 |---|---|
 | `VICTORY_WAVE_LOCAL=idiom` | Refuses 47 programs, cascade shadows and the irradiance cache among them: characters and props go dark |
+| `CS_DefragHeap_ComputeRelocations` run (it translates since the fix) | 20.3 fps against 24.1 with it left out, two runs of 330 s in the same scene; the card 96 % busy against 83 % |
 | TaynanGT/Vice-Tay's switches for its 4070 machine, on a merge of that tree | 7.5 fps, 30 GB of RAM, characters drawn as noise. The same tree without them: 20.1 fps, clean |
 
 ### How the numbers were taken, and what they are worth
@@ -159,6 +196,11 @@ set VICTORY_AMBIENT_AIR=1.5
 set VICTORY_AMBIENT=constant:1.2
 set VICTORY_TEXTURE_NO_WAIT=0
 set VICTORY_TEXTURE_GUARD=0
+set VICTORY_TEXTURE_TURNS=1
+set VICTORY_TEXTURE_ROOM_PERCENT=94
+set VICTORY_HELPER_PRIORITY=0
+set VICTORY_PORT_GUARD=1
+set VICTORY_PORT_GUARD_PLAN=1
 set VICTORY_RELAY=2
 set VICTORY_RELAY_COPY=1
 set VICTORY_WIDE_BACK=1
@@ -176,7 +218,8 @@ set VICTORY_MAP_THREADS=1
 set VICTORY_SHOW_AFTER=1
 set VICTORY_UPLOAD_AHEAD=1
 set VICTORY_LEVELS_ON_DEMAND=1
-set VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708
+set VICTORY_SKIP_PIPELINES=5dc3b25986622949,6f225b641c5b0708,02384a60fda6f2d0
+set VICTORY_WAVE_WIDE_ONLY=407eca669212d400,5e3dd99e0f067aee,18d957e62926ed3e,57f1b81de55c2842,ae0deeafe219c15c,7c9a6a83826cdfac,21f7ad7863620328,a10179ab7eda0dc3,926c46bab3b86bd6
 target\release\victory.exe run <the title's executable> --console series-s --execute
 ```
 
