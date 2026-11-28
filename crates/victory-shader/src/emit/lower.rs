@@ -4438,6 +4438,15 @@ impl<'a> Lower<'a> {
         {
             self.half_meet_count += 1;
         }
+        // A meet asked for in a block lowered before, where a mask was made
+        // ([`Lower::scc_some`] exchanges there): that block has its branch
+        // already, and the block being lowered is another. The meet took
+        // the branch's place and left the lowering in its continuation, so
+        // the block's successors were reached by nothing and the rest of
+        // the block being lowered went behind the earlier one
+        // (`CS_DefragHeap_ComputeRelocations`: a select of block 6 read in
+        // block 2's continuation, "use of a void value").
+        let (ended, lowering) = (self.s.m.terminator(block), self.cur);
         let thread = self.console_thread();
         let sixty3 = self.s.m.i32(63);
         let in_wave = self.s.m.bin(block, Bin::And, thread, sixty3);
@@ -4504,6 +4513,21 @@ impl<'a> Lower<'a> {
         let after = self.cur;
         // The rest of this instruction was aimed at the block the meet closed.
         self.s.m.continues(block, after);
+        if let Some(branch) = ended.filter(|_| lowering != block) {
+            // The earlier block's branch ends its continuation, which is
+            // now what its successors' joins come from; the lowering goes
+            // on where it was.
+            self.s.m.terminate(after, branch);
+            for tail in self.tail.iter_mut().filter(|t| **t == Some(block)) {
+                *tail = Some(after);
+            }
+            for (_, incoming) in self.counters.values_mut() {
+                for (_, from) in incoming.iter_mut().filter(|(_, from)| *from == block) {
+                    *from = after;
+                }
+            }
+            self.cur = lowering;
+        }
         after
     }
 

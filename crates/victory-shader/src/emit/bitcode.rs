@@ -527,6 +527,11 @@ impl Module {
         self.blocks[block].term = Some(t);
     }
 
+    /// How `block` ends, if it was ended.
+    pub fn terminator(&self, block: usize) -> Option<Term> {
+        self.blocks[block].term
+    }
+
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
@@ -869,7 +874,36 @@ impl Module {
                 V::Const(i) => funcs + i,
                 V::Inst(i) => {
                     let id = ids[i as usize];
-                    assert_ne!(id, u32::MAX, "use of a void value");
+                    if id == u32::MAX {
+                        // Which one, and why it has no number: of a void
+                        // type, a phi nothing was found to use, or in a
+                        // block that is not laid out (not reached, or a
+                        // latch folded into its predecessor).
+                        let inst = &self.insts[i as usize];
+                        let home = self.blocks.iter().position(|b| b.phis.contains(&i) || b.body.contains(&i));
+                        // Who reads it: the instruction, its block if it
+                        // has one, and whether that block is laid out.
+                        let mut readers = Vec::new();
+                        for (j, reader) in self.insts.iter().enumerate() {
+                            let mut reads = false;
+                            for_each_operand(&reader.op, |v| reads |= matches!(v, V::Inst(k) if k == i));
+                            if reads {
+                                let at = self.blocks.iter().position(|b| b.phis.contains(&(j as u32)) || b.body.contains(&(j as u32)));
+                                readers.push(format!("{j} {:?} in {at:?} (laid out: {})", reader.op, at.is_some_and(|b| pos[b] != u64::MAX)));
+                            }
+                        }
+                        let branches: Vec<usize> = (0..self.blocks.len())
+                            .filter(|&b| matches!(self.blocks[b].term, Some(Term::CondBr(V::Inst(k), ..)) if k == i))
+                            .collect();
+                        panic!(
+                            "use of a void value: instruction {i} {:?}, read by {readers:?}, the branch condition of blocks {branches:?}, of a void type: {}, live: {}, its block {home:?} laid out: {}, a phi: {}",
+                            inst.op,
+                            self.is_void(inst.ty),
+                            live[i as usize],
+                            home.is_some_and(|b| pos[b] != u64::MAX),
+                            home.is_some_and(|b| self.blocks[b].phis.contains(&i))
+                        );
+                    }
                     id
                 }
             }
